@@ -195,7 +195,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now savvy-self-update.timer
 ```
 
-Each run fetches `origin/main` and fast-forwards the checkout. It refuses (exit 1) when the checkout is off `main`, has edits to tracked files, or has local commits, and never stashes or resets. It restarts `savvy-upload.service` only when `savvy_watch.sh` changed, and only while the watcher is idle, so an upload in progress or a file waiting out the debounce is never lost. The service user needs passwordless `sudo systemctl restart savvy-upload.service`. For an alert when it fails, put `SELF_UPDATE_HEALTHCHECK_URL=<Healthchecks URL>` in `.self-update.env`. Logs: `journalctl -u savvy-self-update.service`.
+Each run fetches `origin/main` and fast-forwards the checkout. It refuses (exit 1) when the checkout is off `main`, has edits to tracked files, or has local commits, and never stashes or resets. It restarts `savvy-upload.service` only when `savvy_watch.sh` changed, and only while the watcher is idle, so an upload in progress or a file waiting out the debounce is never lost. It checks the service with plain `systemctl is-active`/`show`, which need no root; the one privileged call is the restart, so the service user needs passwordless sudo for exactly `systemctl restart savvy-upload.service` and nothing else. For an alert when it fails, put `SELF_UPDATE_HEALTHCHECK_URL=<Healthchecks URL>` in `.self-update.env`. Logs: `journalctl -u savvy-self-update.service`.
 
 ## Related projects
 

@@ -24,7 +24,10 @@
 #   SELF_UPDATE_HEALTHCHECK_URL  Healthchecks URL; pinged /start, success, /fail
 #   SELF_UPDATE_REPO      checkout to update (default: this script's dir)
 #   SELF_UPDATE_SERVICE   (default savvy-upload.service)
-#   SELF_UPDATE_SYSTEMCTL (default "sudo -n systemctl")
+#   SELF_UPDATE_SYSTEMCTL (default "systemctl"); is-active and show run as
+#                         the service user, no root needed
+#   SELF_UPDATE_SUDO      prefix for the one privileged call, `systemctl
+#                         restart` (default "sudo -n"; empty when run as root)
 #   SELF_UPDATE_WATCHER_PS  command printing "comm<TAB>cmdline" per process in
 #                           the service (default: read its cgroup); for tests
 #
@@ -33,7 +36,8 @@ set -uo pipefail
 
 REPO="${SELF_UPDATE_REPO:-$(cd "$(dirname "$0")" && pwd)}"
 SERVICE="${SELF_UPDATE_SERVICE:-savvy-upload.service}"
-read -r -a SYSTEMCTL <<< "${SELF_UPDATE_SYSTEMCTL:-sudo -n systemctl}"
+read -r -a SYSTEMCTL <<< "${SELF_UPDATE_SYSTEMCTL:-systemctl}"
+read -r -a SUDO <<< "${SELF_UPDATE_SUDO-sudo -n}"
 DRY_RUN=0
 [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 
@@ -95,7 +99,7 @@ maybe_restart_watcher() {
         log "dry run: savvy_watch.sh is newer than the running $SERVICE; would restart it when idle"
     elif ! watcher_idle; then
         log "savvy_watch.sh changed but the watcher is mid-batch; restarting it on a later run"
-    elif "${SYSTEMCTL[@]}" restart "$SERVICE"; then
+    elif ${SUDO[@]+"${SUDO[@]}"} "${SYSTEMCTL[@]}" restart "$SERVICE"; then
         log "restarted $SERVICE (savvy_watch.sh changed)"
     else
         log "WARNING: restarting $SERVICE failed"
