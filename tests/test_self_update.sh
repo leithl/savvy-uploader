@@ -2,7 +2,7 @@
 # tests/test_self_update.sh - self_update.sh against a temp checkout.
 #
 # A bare repo stands in for GitHub and a clone for the host's checkout.
-# systemctl and curl are shims that log their calls; SELF_UPDATE_WATCHER_PS
+# systemctl, sudo and curl are shims that log their calls; SELF_UPDATE_WATCHER_PS
 # stands in for the service's cgroup. Nothing reaches the network or systemd.
 #
 #   bash tests/test_self_update.sh
@@ -30,15 +30,21 @@ case "$1" in
     show) echo "@${SHIM_STARTED:-0}" ;;
 esac
 SHIM
+cat > "$WORK/bin/sudo" <<'SHIM'
+#!/usr/bin/env bash
+echo "$*" >> "$SUDO_LOG"
+exec "${@:2}"
+SHIM
 cat > "$WORK/bin/curl" <<'SHIM'
 #!/usr/bin/env bash
 for a in "$@"; do [[ "$a" == https://* ]] && echo "$a" >> "$CURL_LOG"; done
 exit 0
 SHIM
-chmod +x "$WORK/bin/systemctl" "$WORK/bin/curl"
+chmod +x "$WORK/bin/systemctl" "$WORK/bin/sudo" "$WORK/bin/curl"
 export PATH="$WORK/bin:$PATH"
-export SHIM_LOG="$WORK/systemctl.log" CURL_LOG="$WORK/curl.log"
+export SHIM_LOG="$WORK/systemctl.log" SUDO_LOG="$WORK/sudo.log" CURL_LOG="$WORK/curl.log"
 export SELF_UPDATE_SYSTEMCTL="$WORK/bin/systemctl"
+export SELF_UPDATE_SUDO="$WORK/bin/sudo -n"
 export SELF_UPDATE_HEALTHCHECK_URL="https://hc.example/abc"
 printf 'bash\tbash /srv/savvy/savvy_watch.sh\ninotifywait\tinotifywait -m /csvs\nbash\tbash /srv/savvy/savvy_watch.sh\n' > "$WORK/ps-idle"
 { cat "$WORK/ps-idle"; printf 'python3\tpython3 savvy_upload.py\n'; } > "$WORK/ps-busy"
@@ -57,9 +63,12 @@ push_change() {
     echo "$2" > "$WORK/dev/$1"
     G "$WORK/dev" add -A && G "$WORK/dev" commit -qm "$3" && G "$WORK/dev" push -q origin main
 }
-run() { : > "$SHIM_LOG"; : > "$CURL_LOG"; bash "$SCRIPT" "$@" > "$WORK/out" 2>&1; echo $?; }
+run() { : > "$SHIM_LOG"; : > "$SUDO_LOG"; : > "$CURL_LOG"; bash "$SCRIPT" "$@" > "$WORK/out" 2>&1; echo $?; }
 head_is_origin() { [[ "$(git -C "$WORK/host" rev-parse HEAD)" == "$(git -C "$WORK/origin.git" rev-parse main)" ]]; }
 restarted() { grep -q '^restart savvy-upload.service' "$SHIM_LOG"; }
+# Only the restart goes through sudo, with exactly this argv.
+sudo_only_restart() { [[ "$(cat "$SUDO_LOG")" == "-n $WORK/bin/systemctl restart savvy-upload.service" ]]; }
+no_sudo() { [[ ! -s "$SUDO_LOG" ]]; }
 pinged_fail() { grep -q '/fail$' "$CURL_LOG"; }
 pinged_ok() { grep -qx 'https://hc.example/abc' "$CURL_LOG"; }
 started_now() { export SHIM_STARTED=$(( $(mtime "$WORK/host/savvy_watch.sh") + 100 )); }
@@ -70,6 +79,7 @@ push_change savvy_upload.py 'print(2)' 'upload v2'
 rc=$(run)
 check "exits 0, fast-forwarded" '[[ $rc -eq 0 ]] && head_is_origin'
 check "no restart" '! restarted'
+check "read-only checks run without sudo" 'grep -q "^is-active " "$SHIM_LOG" && no_sudo'
 check "pings success" 'pinged_ok && ! pinged_fail'
 
 echo "watcher script changed, idle:"
@@ -77,6 +87,13 @@ export SHIM_STARTED=1
 push_change savvy_watch.sh 'echo watch v2' 'watch v2'
 rc=$(run)
 check "fast-forwarded and restarted" '[[ $rc -eq 0 ]] && head_is_origin && restarted'
+check "sudo used for the restart only" 'sudo_only_restart'
+
+echo "watcher script changed, SELF_UPDATE_SUDO empty (running as root):"
+export SHIM_STARTED=1
+push_change savvy_watch.sh 'echo watch v2b' 'watch v2b'
+rc=$(SELF_UPDATE_SUDO='' run)
+check "restarts without sudo" '[[ $rc -eq 0 ]] && restarted && no_sudo'
 
 echo "watcher script changed, mid-upload, then idle:"
 export SHIM_STARTED=1
